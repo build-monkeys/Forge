@@ -1,0 +1,143 @@
+name: Build Forge Explorer (from ZIP)
+
+# How to use:
+#  1) Put this file in your repo at  .github/workflows/build-from-zip.yml
+#  2) Upload the project ZIP (e.g. ForgeExplorer-v7.zip) to the repo ROOT.
+#  3) Push -> the build starts by itself (or Actions tab -> "Run workflow").
+# If the repo has no ZIP in its root, the repo's own files are built instead.
+# Keep the repo PRIVATE: the ZIP contains your signing key.
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_name:
+        description: "ZIP file name in repo root (empty = newest .zip)"
+        required: false
+        default: ""
+      flavors:
+        description: "global, huawei or both"
+        required: false
+        default: "global"
+  push:
+    paths:
+      - "*.zip"
+      - ".github/workflows/build-from-zip.yml"
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack the project ZIP
+        id: prep
+        shell: bash
+        run: |
+          set -e
+          ZIP="${{ github.event.inputs.zip_name }}"
+          if [ -z "$ZIP" ]; then ZIP=$(ls -t *.zip 2>/dev/null | head -n1 || true); fi
+          mkdir -p "$RUNNER_TEMP/proj"
+          if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
+            echo "Using ZIP: $ZIP"
+            unzip -q -o "$ZIP" -d "$RUNNER_TEMP/proj"
+          else
+            echo "No ZIP found - building the repository files directly"
+            rsync -a --exclude .git ./ "$RUNNER_TEMP/proj/"
+          fi
+          # project root = the folder that contains settings.gradle.kts
+          SETTINGS=$(find "$RUNNER_TEMP/proj" -maxdepth 3 -name settings.gradle.kts | head -n1)
+          if [ -z "$SETTINGS" ]; then echo "::error::settings.gradle.kts not found in the ZIP"; exit 1; fi
+          ROOT=$(dirname "$SETTINGS")
+          echo "root=$ROOT" >> "$GITHUB_OUTPUT"
+          echo "Project root: $ROOT"
+          ls -la "$ROOT"
+          grep -E "versionName|versionCode" "$ROOT/app/build.gradle.kts" || true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+          build-root-directory: ${{ steps.prep.outputs.root }}
+
+      - name: Accept SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null || true
+
+      - name: Optional signing key from repo secrets
+        working-directory: ${{ steps.prep.outputs.root }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > forge-release.jks
+            printf 'KEYSTORE_PASSWORD=%s\nKEY_ALIAS=%s\nKEY_PASSWORD=%s\n' "$KEYSTORE_PASSWORD" "${KEY_ALIAS:-forge}" "${KEY_PASSWORD:-$KEYSTORE_PASSWORD}" > keystore.properties
+            echo "Signing key restored from secrets"
+          elif [ -f forge-release.jks ]; then
+            echo "Using the key that is inside the ZIP"
+          else
+            echo "No key: release APK will be unsigned (use the debug APK to install)"
+          fi
+
+      - name: Build
+        id: gradle
+        working-directory: ${{ steps.prep.outputs.root }}
+        shell: bash
+        run: |
+          chmod +x gradlew
+          F="${{ github.event.inputs.flavors }}"; [ -z "$F" ] && F=global
+          TASKS=""
+          case "$F" in
+            global) TASKS="assembleGlobalRelease" ;;
+            huawei) TASKS="assembleHuaweiRelease" ;;
+            *)      TASKS="assembleGlobalRelease assembleHuaweiRelease" ;;
+          esac
+          [ -f forge-release.jks ] || TASKS="$TASKS assembleGlobalDebug"
+          set +e
+          ./gradlew --no-daemon --stacktrace $TASKS 2>&1 | tee build-log.txt
+          CODE=${PIPESTATUS[0]}
+          set -e
+          # short error summary shown on the run page
+          {
+            echo "## Build result: $([ $CODE -eq 0 ] && echo SUCCESS || echo FAILED)"
+            if [ $CODE -ne 0 ]; then
+              echo '### Kotlin / resource errors'
+              echo '```'
+              grep -E "^e: |error:|AAPT|What went wrong" -A2 build-log.txt | head -n 80
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $CODE
+
+      - name: Collect APKs
+        if: success()
+        run: |
+          mkdir -p out
+          find "${{ steps.prep.outputs.root }}/app/build/outputs/apk" -name "*.apk" -exec cp {} out/ \;
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Forge-Explorer-APK
+          path: out/*.apk
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-log
+          path: ${{ steps.prep.outputs.root }}/build-log.txt
+          if-no-files-found: ignore
