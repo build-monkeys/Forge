@@ -119,7 +119,8 @@ jobs:
             if [ $CODE -ne 0 ]; then
               echo '### Kotlin / resource errors'
               echo '```'
-              grep -E "^e: |error:|AAPT|What went wrong" -A2 build-log.txt | head -n 80
+              grep -E "^e: " build-log.txt | sed -E 's#file://.*/com/mouadevexplorers/##' | sort -u | fold -w 90 | head -n 120
+              grep -E "error:|AAPT" build-log.txt | head -n 20 | fold -w 90
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
