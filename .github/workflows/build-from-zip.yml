@@ -63,15 +63,19 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: android-actions/setup-android@v3
-
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: wrapper
           build-root-directory: ${{ steps.prep.outputs.root }}
 
       - name: Accept SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null || true
+        run: |
+          # ubuntu-latest already ships the Android SDK; only the licenses need accepting
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SM=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | tail -n1)
+          echo "sdkmanager: $SM"
+          yes | "$SM" --licenses > /dev/null || true
+          echo "sdk.dir=$ANDROID_HOME" > "${{ steps.prep.outputs.root }}/local.properties"
 
       - name: Optional signing key from repo secrets
         working-directory: ${{ steps.prep.outputs.root }}
