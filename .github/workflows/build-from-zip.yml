@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       zip_name:
-        description: "ZIP file name in repo root (empty = newest .zip)"
+        description: "ZIP file name in repo root (empty = highest version name)"
         required: false
         default: ""
       flavors:
@@ -40,7 +40,7 @@ jobs:
         run: |
           set -e
           ZIP="${{ github.event.inputs.zip_name }}"
-          if [ -z "$ZIP" ]; then ZIP=$(ls -t *.zip 2>/dev/null | head -n1 || true); fi
+          if [ -z "$ZIP" ]; then ZIP=$(ls *.zip 2>/dev/null | sort -V | tail -n1 || true); fi
           mkdir -p "$RUNNER_TEMP/proj"
           if [ -n "$ZIP" ] && [ -f "$ZIP" ]; then
             echo "Using ZIP: $ZIP"
